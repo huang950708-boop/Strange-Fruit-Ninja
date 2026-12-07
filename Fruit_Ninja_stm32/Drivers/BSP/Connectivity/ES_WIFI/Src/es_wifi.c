@@ -29,12 +29,12 @@
 
 #define DEBUG  printf("%s:%d :",__FILE__,__LINE__);printf
 
-#define AT_OK_STRING "\r\n\rOK\r\n\r> "
+#define AT_OK_STRING "\r\nOK\r\n> "
 #define AT_OK_STRING_LEN (sizeof(AT_OK_STRING) - 1)
 
-#define AT_ERROR_STRING "\r\n\rERROR"
+#define AT_ERROR_STRING "\r\nERROR"
 
-#define AT_DELIMETER_STRING "\r\n\r> "
+#define AT_DELIMETER_STRING "\r\n> "
 #define AT_DELIMETER_LEN        4
 
 /* This is equivalent to version 3.5.2.5 */
@@ -850,7 +850,7 @@ static ES_WIFI_Status_t AT_RequestReceiveData(ES_WIFIObject_t *Obj, uint8_t *cmd
   {
     len = Obj->fops.IO_Receive(p, 0, Obj->Timeout);
 
-    /* Check if start at "\r\n\r". */
+    /* Check if start at "\r\n". */
     if ((p[0] != '\r') || (p[1] != '\n'))
     {
       return ES_WIFI_STATUS_IO_ERROR;
@@ -915,7 +915,7 @@ ES_WIFI_Status_t ES_WIFI_Init(ES_WIFIObject_t *Obj)
 
   if (Obj->fops.IO_Init(ES_WIFI_INIT) == 0)
   {
-    ret = AT_ExecuteCommand(Obj,(const uint8_t*)"I?\r\n\r", Obj->CmdData);
+    ret = AT_ExecuteCommand(Obj,(const uint8_t*)"I?\r\n", Obj->CmdData);
 
     if(ret == ES_WIFI_STATUS_OK)
     {
@@ -1416,7 +1416,7 @@ ES_WIFI_Status_t ES_WIFI_GetMACAddress(ES_WIFIObject_t *Obj, uint8_t *mac, uint8
   ret = AT_ExecuteCommand(Obj, Obj->CmdData, Obj->CmdData);
   if(ret == ES_WIFI_STATUS_OK)
   {
-    ptr = strtok((char *)(Obj->CmdData + 2), "\r\n\r");
+    ptr = strtok((char *)(Obj->CmdData + 2), "\r\n");
     ParseMAC(ptr, mac, MacLength);
   }
 
@@ -2015,7 +2015,7 @@ ES_WIFI_Status_t ES_WIFI_WaitServerConnection(ES_WIFIObject_t *Obj, uint32_t tim
     ret = AT_ExecuteCommand(Obj, Obj->CmdData, Obj->CmdData);
     if (ret == ES_WIFI_STATUS_OK)
     {
-      if (strncmp((char *)Obj->CmdData, "\r\n\r0,0.0.0.0,",12)!=0)
+      if (strncmp((char *)Obj->CmdData, "\r\n0,0.0.0.0,",12)!=0)
       {
         ptr = strtok((char *)Obj->CmdData + 2, ",");
         ptr = strtok(0, ","); /* port */
@@ -2300,7 +2300,7 @@ ES_WIFI_Status_t ES_WIFI_SendData(ES_WIFIObject_t *Obj, uint8_t Socket,
 
       if (ret == ES_WIFI_STATUS_OK)
       {
-        if (strstr((char *)Obj->CmdData, "-1\r\n\r"))
+        if (strstr((char *)Obj->CmdData, "-1\r\n"))
         {
           DEBUG("Send Data detect error %s\n\r", (char *)Obj->CmdData);
           ret = ES_WIFI_STATUS_ERROR;
@@ -2394,7 +2394,7 @@ ES_WIFI_Status_t ES_WIFI_SendDataTo(ES_WIFIObject_t *Obj, uint8_t Socket, const 
 
   if (ret == ES_WIFI_STATUS_OK)
   {
-    char *ptr = strstr((char *)Obj->CmdData,"-1\r\n\r");
+    char *ptr = strstr((char *)Obj->CmdData,"-1\r\n");
     if (ptr != NULL)
     {
       if (ptr < (char *)&Obj->CmdData[sizeof(Obj->CmdData)])

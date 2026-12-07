@@ -22,7 +22,13 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include <math.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include "motion_fx.h"
+#include "wifi.h"
+#include "es_wifi_io.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -32,6 +38,31 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define IMU_STANDALONE 0
+
+/* TCP receiver settings. Use the computer's LAN IPv4 address. */
+#define GAME_WIFI_SSID       "Huang iPhone"
+#define GAME_WIFI_PASSWORD   "123456787654321"
+#define GAME_TCP_PORT        8002U
+#define GAME_WIFI_SOCKET     0U
+#define GAME_EVENT_QUEUE_LEN 8U
+#define GAME_EVENT_MAX_AGE_MS  750U
+
+/* Swing tuning. Linear acceleration is in g, with gravity removed by MotionFX. */
+#define SWING_GYRO_START_DPS       200.0f
+#define SWING_GYRO_STOP_DPS         60.0f
+#define SWING_LINEAR_START_G         0.85f
+#define SWING_LINEAR_STOP_G          0.25f
+#define SWING_START_SAMPLES          4U
+#define SWING_STOP_SAMPLES           5U
+#define SWING_MIN_ACTIVE_MS         100U
+#define SWING_TIMEOUT_MS           700U
+#define SWING_COOLDOWN_MS          300U
+#define SWING_MAX_SAMPLE_GAP_MS     40U
+#define SWING_LINEAR_FILTER_MS      20.0f
+#define SWING_LINEAR_LAUNCH_MS      80U
+#define SWING_MIN_LAUNCH_G_S         0.040f
+#define SWING_MIN_TIP_SWEEP          0.30f
 
 /* USER CODE END PD */
 
@@ -67,7 +98,7 @@ const osThreadAttr_t defaultTask_attributes = {
 osThreadId_t InertialMeasureHandle;
 const osThreadAttr_t InertialMeasure_attributes = {
   .name = "InertialMeasure",
-  .stack_size = 128 * 4,
+  .stack_size = 1536 * 4,
   .priority = (osPriority_t) osPriorityHigh,
 };
 /* Definitions for WiFiTask */
@@ -85,6 +116,35 @@ const osThreadAttr_t GestureTask_attributes = {
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
 /* USER CODE BEGIN PV */
+static const uint8_t game_server_ip[4] = {172, 20, 10, 4};
+
+typedef struct {
+    uint32_t time_ms;
+    const char *direction;  /* Points to a string literal returned by UpdateSwing. */
+} GameSwingEvent;
+
+typedef struct {
+    uint32_t time_ms;
+    float x;
+    float y;
+    float z;
+    float w;
+} GameAttitude;
+
+typedef enum {
+    GAME_WIFI_UNCONFIGURED,
+    GAME_WIFI_QUEUE_ERROR,
+    GAME_WIFI_INIT,
+    GAME_WIFI_JOIN,
+    GAME_WIFI_TCP_CONNECT,
+    GAME_WIFI_ONLINE,
+    GAME_WIFI_SEND_ERROR
+} GameWifiStage;
+
+static osMessageQueueId_t game_events;
+static osMessageQueueId_t game_attitude;
+volatile GameWifiStage game_wifi_stage;
+volatile uint32_t game_wifi_dropped_events;
 
 /* USER CODE END PV */
 
@@ -151,6 +211,10 @@ int main(void)
   MX_USB_OTG_FS_PCD_Init();
   MX_CRC_Init();
   /* USER CODE BEGIN 2 */
+  if (IMU_STANDALONE) {
+    StartTaskIMU(NULL);
+    Error_Handler();  /* Sensor initialization failed; message already sent. */
+  }
 
   /* USER CODE END 2 */
 
@@ -170,6 +234,8 @@ int main(void)
   /* USER CODE END RTOS_TIMERS */
 
   /* USER CODE BEGIN RTOS_QUEUES */
+  game_events = osMessageQueueNew(GAME_EVENT_QUEUE_LEN, sizeof(GameSwingEvent), NULL);
+  game_attitude = osMessageQueueNew(1U,sizeof(GameAttitude),NULL);
   /* add queues, ... */
   /* USER CODE END RTOS_QUEUES */
 
@@ -759,7 +825,221 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+/* The ES_WIFI driver enables these IRQs and owns its own SPI handle. */
 
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+{
+    if (GPIO_Pin == GPIO_PIN_1)
+    {
+        SPI_WIFI_ISR();
+    }
+}
+/* 板上兩顆感測器的 7-bit 位址，左移一位後傳給 STM32 HAL。 */
+#define LSM6DSL_ADDR (0x6AU << 1)
+#define LIS3MDL_ADDR (0x1EU << 1)
+#define SENSOR_I2C_TIMEOUT_MS 10U
+
+static unsigned int RawSensors_Init(void)
+{
+    uint8_t id = 0;
+    uint8_t ctrl3 = 0x44;  /* BDU + register address auto-increment */
+    uint8_t accel_config = 0x4C;  /* 104 Hz, +/-8 g */
+    uint8_t gyro_config = 0x4C;   /* 104 Hz, +/-2000 dps */
+
+    if (HAL_I2C_Mem_Read(&hi2c2, LSM6DSL_ADDR, 0x0F,
+                         I2C_MEMADD_SIZE_8BIT, &id, 1,
+                         SENSOR_I2C_TIMEOUT_MS) != HAL_OK) {
+        return 1;
+    }
+    if (id != 0x6A) {
+        return 2;
+    }
+
+    if (HAL_I2C_Mem_Write(&hi2c2, LSM6DSL_ADDR, 0x12,
+                          I2C_MEMADD_SIZE_8BIT, &ctrl3, 1,
+                          SENSOR_I2C_TIMEOUT_MS) != HAL_OK) {
+        return 3;
+    }
+    if (HAL_I2C_Mem_Write(&hi2c2, LSM6DSL_ADDR, 0x10,
+                          I2C_MEMADD_SIZE_8BIT, &accel_config, 1,
+                          SENSOR_I2C_TIMEOUT_MS) != HAL_OK) {
+        return 4;
+    }
+    if (HAL_I2C_Mem_Write(&hi2c2, LSM6DSL_ADDR, 0x11,
+                          I2C_MEMADD_SIZE_8BIT, &gyro_config, 1,
+                          SENSOR_I2C_TIMEOUT_MS) != HAL_OK) {
+        return 5;
+    }
+
+    return 0;
+}
+
+static int16_t ReadSigned16LE(const uint8_t bytes[2])
+{
+    return (int16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
+}
+typedef struct {
+    float x, y, z, w;
+} OrientationQuaternion;
+
+static OrientationQuaternion RelativeOrientation(OrientationQuaternion reference,
+                                                 OrientationQuaternion current)
+{
+    /* Conjugate(reference) * current, for unit quaternions. */
+    return (OrientationQuaternion){
+        .x = reference.w * current.x - reference.x * current.w
+             - reference.y * current.z + reference.z * current.y,
+        .y = reference.w * current.y + reference.x * current.z
+             - reference.y * current.w - reference.z * current.x,
+        .z = reference.w * current.z - reference.x * current.y
+             + reference.y * current.x - reference.z * current.w,
+        .w = reference.w * current.w + reference.x * current.x
+             + reference.y * current.y + reference.z * current.z
+    };
+}
+
+typedef enum {
+    SWING_WAITING,
+    SWING_ACTIVE,
+    SWING_COOLDOWN
+} SwingPhase;
+
+typedef struct {
+    SwingPhase phase;
+    unsigned int fast_samples, quiet_samples;
+    uint32_t start_ms, last_active_ms, cooldown_ms;
+    float start_left, start_up;
+    float peak_left, peak_up, peak_distance_squared;
+    float launch_left, launch_up;
+} SwingDetector;
+
+static const char *UpdateSwing(SwingDetector *swing, OrientationQuaternion q,
+                               float speed_squared, float linear_left,
+                               float linear_up, uint32_t sample_ms, uint32_t now_ms)
+{
+    float linear_squared = linear_left * linear_left + linear_up * linear_up;
+    bool fast = speed_squared >= SWING_GYRO_START_DPS * SWING_GYRO_START_DPS ||
+                linear_squared >= SWING_LINEAR_START_G * SWING_LINEAR_START_G;
+    bool quiet = speed_squared < SWING_GYRO_STOP_DPS * SWING_GYRO_STOP_DPS &&
+                 linear_squared < SWING_LINEAR_STOP_G * SWING_LINEAR_STOP_G;
+
+    if (swing->phase == SWING_COOLDOWN) {
+        if (now_ms - swing->cooldown_ms >= SWING_COOLDOWN_MS && quiet) {
+            *swing = (SwingDetector){0};
+        }
+        return NULL;
+    }
+
+    /* The blade follows board +X. In the calibrated frame +Y is left and +Z is up. */
+    float left = 2.0f * (q.x * q.y + q.w * q.z);
+    float up = 2.0f * (q.x * q.z - q.w * q.y);
+
+    if (swing->phase == SWING_WAITING) {
+        if (!fast) {
+            swing->fast_samples = 0U;
+            return NULL;
+        }
+        if (swing->fast_samples++ == 0U) {
+            swing->start_ms = now_ms;
+            swing->start_left = left;
+            swing->start_up = up;
+            swing->peak_distance_squared = 0.0f;
+            swing->launch_left = 0.0f;
+            swing->launch_up = 0.0f;
+        }
+        if (swing->fast_samples == SWING_START_SAMPLES) {
+            swing->phase = SWING_ACTIVE;
+        }
+    }
+
+    float delta_left = left - swing->start_left;
+    float delta_up = up - swing->start_up;
+    float distance_squared = delta_left * delta_left + delta_up * delta_up;
+    if (distance_squared > swing->peak_distance_squared) {
+        swing->peak_distance_squared = distance_squared;
+        swing->peak_left = delta_left;
+        swing->peak_up = delta_up;
+    }
+
+    /* Integrate the launch only, so braking late in the swing cannot cancel it. */
+    if (now_ms - swing->start_ms < SWING_LINEAR_LAUNCH_MS) {
+        float sample_seconds = 0.001f * sample_ms;
+        swing->launch_left += linear_left * sample_seconds;
+        swing->launch_up += linear_up * sample_seconds;
+    }
+
+    if (!quiet) {
+        swing->last_active_ms = now_ms;
+        swing->quiet_samples = 0U;
+    } else {
+        ++swing->quiet_samples;
+    }
+
+    if (swing->phase != SWING_ACTIVE) {
+        return NULL;
+    }
+
+    bool timed_out = now_ms - swing->start_ms >= SWING_TIMEOUT_MS;
+    if (!timed_out && swing->quiet_samples < SWING_STOP_SAMPLES) {
+        return NULL;
+    }
+    swing->phase = SWING_COOLDOWN;
+    swing->cooldown_ms = now_ms;
+
+    if (timed_out || swing->last_active_ms - swing->start_ms < SWING_MIN_ACTIVE_MS) {
+        return NULL;
+    }
+
+    float direction_left = swing->peak_left;
+    float direction_up = swing->peak_up;
+    if (swing->peak_distance_squared < SWING_MIN_TIP_SWEEP * SWING_MIN_TIP_SWEEP) {
+        direction_left = swing->launch_left;
+        direction_up = swing->launch_up;
+        float launch_squared = direction_left * direction_left + direction_up * direction_up;
+        if (launch_squared < SWING_MIN_LAUNCH_G_S * SWING_MIN_LAUNCH_G_S) {
+            return NULL;
+        }
+    }
+
+    if (fabsf(direction_left) > fabsf(direction_up)) {
+        return direction_left > 0.0f ? "LEFT" : "RIGHT";
+    }
+    return direction_up > 0.0f ? "UP" : "DOWN";
+}
+
+_Alignas(8) static uint8_t motionfx_state[4096];
+
+static void Orientation_Init(void)
+{
+    __HAL_RCC_CRC_CLK_ENABLE();
+
+    if (MotionFX_GetStateSize() > sizeof motionfx_state) {
+        Error_Handler();
+    }
+
+    MotionFX_initialize(motionfx_state);
+
+    MFX_knobs_t knobs;
+    MotionFX_getKnobs(motionfx_state, &knobs);
+
+    /* Treat the native LSM6DSL axes as X=north, Y=west, Z=up at setup. */
+    knobs.acc_orientation[0] = 'n';
+    knobs.acc_orientation[1] = 'w';
+    knobs.acc_orientation[2] = 'u';
+    knobs.acc_orientation[3] = '\0';
+
+    knobs.gyro_orientation[0] = 'n';
+    knobs.gyro_orientation[1] = 'w';
+    knobs.gyro_orientation[2] = 'u';
+    knobs.gyro_orientation[3] = '\0';
+
+    knobs.output_type = MFX_ENGINE_OUTPUT_ENU;
+    knobs.modx = 1;
+    MotionFX_setKnobs(motionfx_state, &knobs);
+
+    MotionFX_enable_9X(motionfx_state, MFX_ENGINE_DISABLE);
+    MotionFX_enable_6X(motionfx_state, MFX_ENGINE_ENABLE);
+}
 /* USER CODE END 4 */
 
 /* USER CODE BEGIN Header_StartDefaultTask */
@@ -790,11 +1070,221 @@ void StartDefaultTask(void *argument)
 void StartTaskIMU(void *argument)
 {
   /* USER CODE BEGIN StartTaskIMU */
-  /* Infinite loop */
-  for(;;)
-  {
-    osDelay(1);
-  }
+  (void)argument;
+
+const unsigned int init_error = RawSensors_Init();
+
+if (init_error != 0U) {
+    char message[] = "LSM6DSL init failed: step 0\r\n";
+    message[sizeof message - 4U] = (char)('0' + init_error);
+    HAL_UART_Transmit(&huart1, (uint8_t *)message, sizeof message - 1U, 20U);
+    if (IMU_STANDALONE) {
+        return;
+    }
+    osThreadExit();
+}
+
+Orientation_Init();
+
+const uint32_t tick_hz = IMU_STANDALONE ? 1000U : osKernelGetTickFreq();
+const uint32_t period_ticks = tick_hz / 100U;
+uint32_t output_divider = 0U;
+OrientationQuaternion reference = {0};
+bool reference_valid = false;
+SwingDetector swing = {0};
+uint32_t last_swing_sample_ms = 0U;
+float filtered_linear_left = 0.0f;
+float filtered_linear_up = 0.0f;
+bool button_candidate = false;
+bool button_pressed = false;
+uint32_t button_changed_ms = HAL_GetTick();
+
+uint8_t imu[12];
+MFX_input_t input = {0};
+MFX_output_t output = {0};
+char line[64];
+
+uint8_t header[] = "time_ms,yaw_x10,pitch_x10,roll_x10\r\n";
+HAL_UART_Transmit(&huart1, header, sizeof header - 1U, 20U);
+
+if (IMU_STANDALONE) {
+    HAL_Delay(100U);
+} else {
+    osDelay(tick_hz / 10U);
+}
+uint32_t next = IMU_STANDALONE ? HAL_GetTick() : osKernelGetTickCount();
+uint32_t read_failures = 0U;
+uint32_t previous_ms = HAL_GetTick();
+
+for (;;) {
+    next += period_ticks;
+    if (IMU_STANDALONE) {
+        while ((int32_t)(HAL_GetTick() - next) < 0) {
+            __WFI();
+        }
+        /* Drop missed slots after a long pause instead of sampling in a burst. */
+        uint32_t late_ms = HAL_GetTick() - next;
+        next += (late_ms / period_ticks) * period_ticks;
+    } else if (osDelayUntil(next) != osOK) {
+        next = osKernelGetTickCount();
+        continue;
+    }
+
+    if (HAL_I2C_Mem_Read(&hi2c2, LSM6DSL_ADDR, 0x22,
+                         I2C_MEMADD_SIZE_8BIT, imu, sizeof imu,
+                         SENSOR_I2C_TIMEOUT_MS) != HAL_OK) {
+        if (read_failures++ % 100U == 0U) {
+            static const char message[] = "LSM6DSL sample read failed\r\n";
+            HAL_UART_Transmit(&huart1, (uint8_t *)message, sizeof message - 1U, 20U);
+        }
+        continue;
+    }
+    read_failures = 0U;
+
+    const uint32_t now_ms = HAL_GetTick();
+    float dt = (now_ms - previous_ms) * 0.001f;
+    previous_ms = now_ms;
+
+    for (unsigned int axis = 0; axis < 3U; ++axis) {
+        input.gyro[axis] = ReadSigned16LE(&imu[2U * axis]) * 0.070f;
+        input.acc[axis] = ReadSigned16LE(&imu[6U + 2U * axis]) * 0.000244f;
+    }
+
+    MotionFX_propagate(motionfx_state, &output, &input, &dt);
+    MotionFX_update(motionfx_state, &output, &input, &dt, NULL);
+
+    /* MotionFX outputs the scalar last, in x, y, z, w order. */
+    OrientationQuaternion current = {
+        output.quaternion[0], output.quaternion[1],
+        output.quaternion[2], output.quaternion[3]
+    };
+    float norm2 = current.x * current.x + current.y * current.y
+                + current.z * current.z + current.w * current.w;
+    if (!(norm2 > 0.5f && norm2 < 1.5f)) {
+        continue;
+    }
+    float scale = 1.0f / sqrtf(norm2);
+    current.x *= scale;
+    current.y *= scale;
+    current.z *= scale;
+    current.w *= scale;
+
+    bool button_sample = HAL_GPIO_ReadPin(BUTTON_EXTI13_GPIO_Port,
+                                          BUTTON_EXTI13_Pin) == GPIO_PIN_RESET;
+    bool capture_reference = !reference_valid;
+    if (button_sample != button_candidate) {
+        button_candidate = button_sample;
+        button_changed_ms = now_ms;
+    }
+    if (button_candidate != button_pressed && now_ms - button_changed_ms >= 30U) {
+        button_pressed = button_candidate;
+        capture_reference |= button_pressed;
+    }
+    if (capture_reference) {
+        reference = current;
+        reference_valid = true;
+    }
+
+    OrientationQuaternion q = RelativeOrientation(reference, current);
+    uint32_t swing_sample_ms = now_ms - last_swing_sample_ms;
+    if (capture_reference || swing_sample_ms > SWING_MAX_SAMPLE_GAP_MS) {
+        swing = (SwingDetector){.phase = SWING_COOLDOWN, .cooldown_ms = now_ms};
+        filtered_linear_left = 0.0f;
+        filtered_linear_up = 0.0f;
+        swing_sample_ms = 0U;
+    }
+    last_swing_sample_ms = now_ms;
+
+    /* Rotate device-frame acceleration into the same reference as the blade. */
+    const float *acc = output.linear_acceleration;
+    float left = 2.0f * (q.x * q.y + q.w * q.z) * acc[0]
+               + (1.0f - 2.0f * (q.x * q.x + q.z * q.z)) * acc[1]
+               + 2.0f * (q.y * q.z - q.w * q.x) * acc[2];
+    float up = 2.0f * (q.x * q.z - q.w * q.y) * acc[0]
+             + 2.0f * (q.y * q.z + q.w * q.x) * acc[1]
+             + (1.0f - 2.0f * (q.x * q.x + q.y * q.y)) * acc[2];
+    if (isfinite(left) && isfinite(up)) {
+        float alpha = swing_sample_ms / (SWING_LINEAR_FILTER_MS + swing_sample_ms);
+        filtered_linear_left += alpha * (left - filtered_linear_left);
+        filtered_linear_up += alpha * (up - filtered_linear_up);
+    } else {
+        filtered_linear_left = 0.0f;
+        filtered_linear_up = 0.0f;
+    }
+    float speed_squared = input.gyro[0] * input.gyro[0]
+                        + input.gyro[1] * input.gyro[1]
+                        + input.gyro[2] * input.gyro[2];
+    const char *direction = UpdateSwing(&swing, q, speed_squared,
+                                        filtered_linear_left, filtered_linear_up,
+                                        swing_sample_ms, now_ms);
+    if (direction != NULL) {
+        GameWifiStage stage = game_wifi_stage;
+        if (stage == GAME_WIFI_ONLINE) {
+            GameSwingEvent event = {.time_ms = now_ms, .direction = direction};
+            if (osMessageQueuePut(game_events, &event, 0U, 0U) != osOK) {
+                ++game_wifi_dropped_events;
+            }
+        }
+        int event_length = snprintf(line, sizeof line, "# SWING,%lu,%s\r\n",
+                                    (unsigned long)now_ms, direction);
+        if (event_length > 0 && (size_t)event_length < sizeof line) {
+            HAL_UART_Transmit(&huart1, (uint8_t *)line, (uint16_t)event_length, 6U);
+        }
+    }
+
+    if (++output_divider == 5U) {
+        output_divider = 0U;
+
+        if (game_attitude != NULL &&
+            game_wifi_stage == GAME_WIFI_ONLINE)
+        {
+            GameAttitude attitude = {
+                .time_ms = now_ms,
+                .x = q.x,
+                .y = q.y,
+                .z = q.z,
+                .w = q.w
+            };
+
+            GameAttitude old_attitude;
+
+            /* Remove outdated attitude */
+            osMessageQueueGet(
+                game_attitude,
+                &old_attitude,
+                NULL,
+                0U
+            );
+
+            /* Publish latest attitude */
+            osMessageQueuePut(
+                game_attitude,
+                &attitude,
+                0U,
+                0U
+            );
+        }
+
+        const float rad_to_tenths_deg = 572.957795f;
+        float sin_pitch = 2.0f * (q.w * q.y - q.z * q.x);
+        sin_pitch = fmaxf(-1.0f, fminf(1.0f, sin_pitch));
+        float yaw = atan2f(2.0f * (q.w * q.z + q.x * q.y),
+                           1.0f - 2.0f * (q.y * q.y + q.z * q.z));
+        float pitch = asinf(sin_pitch);
+        float roll = atan2f(2.0f * (q.w * q.x + q.y * q.z),
+                            1.0f - 2.0f * (q.x * q.x + q.y * q.y));
+
+        int length = snprintf(line, sizeof line, "%lu,%ld,%ld,%ld\r\n",
+                              (unsigned long)now_ms,
+                              lroundf(yaw * rad_to_tenths_deg),
+                              lroundf(pitch * rad_to_tenths_deg),
+                              lroundf(roll * rad_to_tenths_deg));
+
+        if (length > 0 && (size_t)length < sizeof line) {
+            HAL_UART_Transmit(&huart1, (uint8_t *)line, (uint16_t)length, 6U);
+        }
+    }
+}
   /* USER CODE END StartTaskIMU */
 }
 
@@ -808,10 +1298,130 @@ void StartTaskIMU(void *argument)
 void StartTaskWiFi(void *argument)
 {
   /* USER CODE BEGIN StartTaskWiFi */
-  /* Infinite loop */
-  for(;;)
-  {
-    osDelay(1);
+  (void)argument;
+  const uint32_t retry_ticks = 2U * osKernelGetTickFreq();
+
+  if (game_events == NULL || GAME_WIFI_SSID[0] == '\0') {
+    game_wifi_stage = game_events == NULL ? GAME_WIFI_QUEUE_ERROR : GAME_WIFI_UNCONFIGURED;
+    osThreadExit();
+    return;
+  }
+
+  game_wifi_stage = GAME_WIFI_INIT;
+  while (WIFI_Init() != WIFI_STATUS_OK) {
+    osDelay(retry_ticks);
+  }
+
+  for (;;) {
+    game_wifi_stage = GAME_WIFI_JOIN;
+    if (WIFI_Connect(GAME_WIFI_SSID, GAME_WIFI_PASSWORD, WIFI_ECN_WPA2_PSK)
+        != WIFI_STATUS_OK) {
+      osDelay(retry_ticks);
+      continue;
+    }
+
+    game_wifi_stage = GAME_WIFI_TCP_CONNECT;
+    if (WIFI_OpenClientConnection(GAME_WIFI_SOCKET, WIFI_TCP_PROTOCOL, "game",
+                                  game_server_ip, GAME_TCP_PORT, 0U) != WIFI_STATUS_OK) {
+      WIFI_Disconnect();
+      osDelay(retry_ticks);
+      continue;
+    }
+
+    /* Pending input from an old connection should not trigger a new game swing. */
+    osMessageQueueReset(game_events);
+    game_wifi_stage = GAME_WIFI_ONLINE;
+
+    for (;;)
+    {
+        GameSwingEvent event;
+        GameAttitude attitude;
+
+        char message[128];
+        uint16_t sent;
+        int length;
+
+        /* ===== 1. Send Swing Event ===== */
+
+        if (osMessageQueueGet(game_events,
+                              &event,
+                              NULL,
+                              10U) == osOK)
+        {
+            /* Ignore outdated swing events */
+            if (HAL_GetTick() - event.time_ms
+                <= GAME_EVENT_MAX_AGE_MS)
+            {
+                length = snprintf(
+                    message, sizeof(message),
+                    "# SWING,%lu,%s\n",
+                    (unsigned long)event.time_ms,
+                    event.direction
+                );
+
+                if (length > 0 &&
+                    length < sizeof(message))
+                {
+                    sent = 0U;
+
+                    if (WIFI_SendData(
+                            GAME_WIFI_SOCKET,
+                            (uint8_t *)message,
+                            (uint16_t)length,
+                            &sent,
+                            500U) != WIFI_STATUS_OK ||
+                        sent != (uint16_t)length)
+                    {
+                        game_wifi_stage =
+                            GAME_WIFI_SEND_ERROR;
+                        break;
+                    }
+                }
+            }
+        }
+
+        /* ===== 2. Send Latest Attitude ===== */
+
+        if (osMessageQueueGet(game_attitude,
+                              &attitude,
+                              NULL,
+                              0U) == osOK)
+        {
+            length = snprintf(
+                message, sizeof(message),
+                "# ATT,%lu,%.4f,%.4f,%.4f,%.4f\n",
+                (unsigned long)attitude.time_ms,
+                attitude.x,
+                attitude.y,
+                attitude.z,
+                attitude.w
+            );
+
+            if (length > 0 &&
+                length < sizeof(message))
+            {
+                sent = 0U;
+
+                if (WIFI_SendData(
+                        GAME_WIFI_SOCKET,
+                        (uint8_t *)message,
+                        (uint16_t)length,
+                        &sent,
+                        500U) != WIFI_STATUS_OK ||
+                    sent != (uint16_t)length)
+                {
+                    game_wifi_stage =
+                        GAME_WIFI_SEND_ERROR;
+                    break;
+                }
+            }
+        }
+    }
+
+
+    WIFI_CloseClientConnection(GAME_WIFI_SOCKET);
+    WIFI_Disconnect();
+    osDelay(retry_ticks);
   }
   /* USER CODE END StartTaskWiFi */
 }
