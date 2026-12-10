@@ -41,8 +41,8 @@
 #define IMU_STANDALONE 0
 
 /* TCP receiver settings. Use the computer's LAN IPv4 address. */
-#define GAME_WIFI_SSID       "Huang iPhone"
-#define GAME_WIFI_PASSWORD   "123456787654321"
+#define GAME_WIFI_SSID       "Ryan iPhone"
+#define GAME_WIFI_PASSWORD   "ryan0708"
 #define GAME_TCP_PORT        8002U
 #define GAME_WIFI_SOCKET     0U
 #define GAME_EVENT_QUEUE_LEN 8U
@@ -116,7 +116,7 @@ const osThreadAttr_t GestureTask_attributes = {
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
 /* USER CODE BEGIN PV */
-static const uint8_t game_server_ip[4] = {172, 20, 10, 4};
+static const uint8_t game_server_ip[4] = {172, 20, 10, 13};
 
 typedef struct {
     uint32_t time_ms;
@@ -1077,6 +1077,7 @@ const unsigned int init_error = RawSensors_Init();
 if (init_error != 0U) {
     char message[] = "LSM6DSL init failed: step 0\r\n";
     message[sizeof message - 4U] = (char)('0' + init_error);
+    // 報錯誤訊息
     HAL_UART_Transmit(&huart1, (uint8_t *)message, sizeof message - 1U, 20U);
     if (IMU_STANDALONE) {
         return;
@@ -1104,8 +1105,9 @@ MFX_input_t input = {0};
 MFX_output_t output = {0};
 char line[64];
 
+// 印出初始時間、偵測到的資訊
 uint8_t header[] = "time_ms,yaw_x10,pitch_x10,roll_x10\r\n";
-HAL_UART_Transmit(&huart1, header, sizeof header - 1U, 20U);
+//HAL_UART_Transmit(&huart1, header, sizeof header - 1U, 20U);
 
 if (IMU_STANDALONE) {
     HAL_Delay(100U);
@@ -1280,9 +1282,10 @@ for (;;) {
                               lroundf(pitch * rad_to_tenths_deg),
                               lroundf(roll * rad_to_tenths_deg));
 
+        /* 印出每個時間、偵測到的資訊
         if (length > 0 && (size_t)length < sizeof line) {
             HAL_UART_Transmit(&huart1, (uint8_t *)line, (uint16_t)length, 6U);
-        }
+        }*/
     }
 }
   /* USER CODE END StartTaskIMU */
@@ -1298,6 +1301,9 @@ for (;;) {
 void StartTaskWiFi(void *argument)
 {
   /* USER CODE BEGIN StartTaskWiFi */
+
+  #define WIFI_LOG(msg) HAL_UART_Transmit(&huart1, (uint8_t *)(msg), sizeof(msg) - 1U, 100U)
+
   (void)argument;
   const uint32_t retry_ticks = 2U * osKernelGetTickFreq();
 
@@ -1311,16 +1317,25 @@ void StartTaskWiFi(void *argument)
   while (WIFI_Init() != WIFI_STATUS_OK) {
     osDelay(retry_ticks);
   }
+  WIFI_LOG("[WiFi] Init success\r\n");
 
   for (;;) {
     game_wifi_stage = GAME_WIFI_JOIN;
+    WIFI_LOG("[WiFi] Connecting to AP...\r\n");
+
     if (WIFI_Connect(GAME_WIFI_SSID, GAME_WIFI_PASSWORD, WIFI_ECN_WPA2_PSK)
         != WIFI_STATUS_OK) {
+
+      WIFI_LOG("[WiFi] Connection failed\r\n");
       osDelay(retry_ticks);
       continue;
     }
 
+    WIFI_LOG("[WiFi] Connected to AP\r\n");
+
     game_wifi_stage = GAME_WIFI_TCP_CONNECT;
+    WIFI_LOG("[TCP] Connecting to server...\r\n");
+
     if (WIFI_OpenClientConnection(GAME_WIFI_SOCKET, WIFI_TCP_PROTOCOL, "game",
                                   game_server_ip, GAME_TCP_PORT, 0U) != WIFI_STATUS_OK) {
       WIFI_Disconnect();
@@ -1332,6 +1347,8 @@ void StartTaskWiFi(void *argument)
     osMessageQueueReset(game_events);
     game_wifi_stage = GAME_WIFI_ONLINE;
 
+    WIFI_LOG("[TCP] Connected to server\r\n");
+    WIFI_LOG("[Game] Online\r\n");
     for (;;)
     {
         GameSwingEvent event;
