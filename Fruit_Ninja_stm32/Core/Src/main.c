@@ -41,8 +41,13 @@
 #define IMU_STANDALONE 0
 
 /* TCP receiver settings. Use the computer's LAN IPv4 address. */
+<<<<<<< HEAD
 #define GAME_WIFI_SSID       "Ryan iPhone"
 #define GAME_WIFI_PASSWORD   "ryan0708"
+=======
+#define GAME_WIFI_SSID       "Eason iPhone"
+#define GAME_WIFI_PASSWORD   "0935288227"
+>>>>>>> ecfac7c (modified main.c to match the game input)
 #define GAME_TCP_PORT        8002U
 #define GAME_WIFI_SOCKET     0U
 #define GAME_EVENT_QUEUE_LEN 8U
@@ -116,12 +121,16 @@ const osThreadAttr_t GestureTask_attributes = {
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
 /* USER CODE BEGIN PV */
+<<<<<<< HEAD
 static const uint8_t game_server_ip[4] = {172, 20, 10, 13};
 
 typedef struct {
     uint32_t time_ms;
     const char *direction;  /* Points to a string literal returned by UpdateSwing. */
 } GameSwingEvent;
+=======
+static const uint8_t game_server_ip[4] = {172,20,10,7};
+>>>>>>> ecfac7c (modified main.c to match the game input)
 
 typedef struct {
     uint32_t time_ms;
@@ -129,7 +138,13 @@ typedef struct {
     float y;
     float z;
     float w;
+    uint8_t is_slashing;
 } GameAttitude;
+
+typedef struct {
+    uint32_t time_ms;
+    const char *direction;  /* Points to a string literal returned by UpdateSwing. */
+} GameSwingEvent;
 
 typedef enum {
     GAME_WIFI_UNCONFIGURED,
@@ -1234,38 +1249,32 @@ for (;;) {
         }
     }
 
+    /* Add this right before the existing `if (++output_divider == 5U)` block */
+        static uint32_t att_divider = 0U;
+        if (++att_divider >= 2U) {  /* 100 Hz / 2 = 50 Hz */
+            att_divider = 0U;
+            if (game_attitude != NULL && game_wifi_stage == GAME_WIFI_ONLINE) {
+                uint8_t slashing_now = (swing.phase == SWING_ACTIVE ||
+                    speed_squared >= (SWING_GYRO_START_DPS * SWING_GYRO_START_DPS)) ? 1U : 0U;
+
+                GameAttitude attitude = {
+                    .time_ms = now_ms,
+                    .x = q.x,
+                    .y = q.y,
+                    .z = q.z,
+                    .w = q.w,
+                    .is_slashing = slashing_now
+                };
+
+                GameAttitude old_attitude;
+                osMessageQueueGet(game_attitude, &old_attitude, NULL, 0U);
+                osMessageQueuePut(game_attitude, &attitude, 0U, 0U);
+            }
+        }
+    /*        */
+
     if (++output_divider == 5U) {
         output_divider = 0U;
-
-        if (game_attitude != NULL &&
-            game_wifi_stage == GAME_WIFI_ONLINE)
-        {
-            GameAttitude attitude = {
-                .time_ms = now_ms,
-                .x = q.x,
-                .y = q.y,
-                .z = q.z,
-                .w = q.w
-            };
-
-            GameAttitude old_attitude;
-
-            /* Remove outdated attitude */
-            osMessageQueueGet(
-                game_attitude,
-                &old_attitude,
-                NULL,
-                0U
-            );
-
-            /* Publish latest attitude */
-            osMessageQueuePut(
-                game_attitude,
-                &attitude,
-                0U,
-                0U
-            );
-        }
 
         const float rad_to_tenths_deg = 572.957795f;
         float sin_pitch = 2.0f * (q.w * q.y - q.z * q.x);
@@ -1297,6 +1306,15 @@ for (;;) {
 * @param argument: Not used
 * @retval None
 */
+static void HandleHapticCommand(uint8_t cmd)
+{
+    /* '1' = Fruit, '2' = Combo, '3' = Bomb */
+    if (cmd == '1' || cmd == '2' || cmd == '3') {
+        HAL_GPIO_TogglePin(LED2_GPIO_Port, LED2_Pin);
+        /* TODO: Trigger your non-blocking PWM haptic state machine here */
+    }
+}
+
 /* USER CODE END Header_StartTaskWiFi */
 void StartTaskWiFi(void *argument)
 {
@@ -1350,90 +1368,66 @@ void StartTaskWiFi(void *argument)
     WIFI_LOG("[TCP] Connected to server\r\n");
     WIFI_LOG("[Game] Online\r\n");
     for (;;)
-    {
-        GameSwingEvent event;
-        GameAttitude attitude;
-
-        char message[128];
-        uint16_t sent;
-        int length;
-
-        /* ===== 1. Send Swing Event ===== */
-
-        if (osMessageQueueGet(game_events,
-                              &event,
-                              NULL,
-                              10U) == osOK)
         {
-            /* Ignore outdated swing events */
-            if (HAL_GetTick() - event.time_ms
-                <= GAME_EVENT_MAX_AGE_MS)
-            {
-                length = snprintf(
-                    message, sizeof(message),
-                    "# SWING,%lu,%s\n",
-                    (unsigned long)event.time_ms,
-                    event.direction
-                );
+            GameSwingEvent event;
+            GameAttitude attitude;
+            char message[128];
+            uint16_t sent;
+            int length;
+            bool did_work = false;
 
-                if (length > 0 &&
-                    length < sizeof(message))
-                {
+            /* 1. Send Swing Event (non-blocking wait so attitude isn't delayed) */
+            if (osMessageQueueGet(game_events, &event, NULL, 0U) == osOK) {
+                did_work = true;
+                if (HAL_GetTick() - event.time_ms <= GAME_EVENT_MAX_AGE_MS) {
+                    length = snprintf(message, sizeof(message),
+                                      "# SWING,%lu,%s\n",
+                                      (unsigned long)event.time_ms, event.direction);
+                    if (length > 0 && length < (int)sizeof(message)) {
+                        sent = 0U;
+                        if (WIFI_SendData(GAME_WIFI_SOCKET, (uint8_t *)message,
+                                          (uint16_t)length, &sent, 500U) != WIFI_STATUS_OK ||
+                            sent != (uint16_t)length) {
+                            game_wifi_stage = GAME_WIFI_SEND_ERROR;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            /* 2. Send Latest Attitude (now includes is_slashing as 7th field) */
+            if (osMessageQueueGet(game_attitude, &attitude, NULL, 0U) == osOK) {
+                did_work = true;
+                length = snprintf(message, sizeof(message),
+                                  "# ATT,%lu,%.4f,%.4f,%.4f,%.4f,%u\n",
+                                  (unsigned long)attitude.time_ms,
+                                  attitude.x, attitude.y, attitude.z, attitude.w,
+                                  (unsigned int)attitude.is_slashing);
+                if (length > 0 && length < (int)sizeof(message)) {
                     sent = 0U;
-
-                    if (WIFI_SendData(
-                            GAME_WIFI_SOCKET,
-                            (uint8_t *)message,
-                            (uint16_t)length,
-                            &sent,
-                            500U) != WIFI_STATUS_OK ||
-                        sent != (uint16_t)length)
-                    {
-                        game_wifi_stage =
-                            GAME_WIFI_SEND_ERROR;
+                    if (WIFI_SendData(GAME_WIFI_SOCKET, (uint8_t *)message,
+                                      (uint16_t)length, &sent, 500U) != WIFI_STATUS_OK ||
+                        sent != (uint16_t)length) {
+                        game_wifi_stage = GAME_WIFI_SEND_ERROR;
                         break;
                     }
                 }
             }
-        }
 
-        /* ===== 2. Send Latest Attitude ===== */
-
-        if (osMessageQueueGet(game_attitude,
-                              &attitude,
-                              NULL,
-                              0U) == osOK)
-        {
-            length = snprintf(
-                message, sizeof(message),
-                "# ATT,%lu,%.4f,%.4f,%.4f,%.4f\n",
-                (unsigned long)attitude.time_ms,
-                attitude.x,
-                attitude.y,
-                attitude.z,
-                attitude.w
-            );
-
-            if (length > 0 &&
-                length < sizeof(message))
-            {
-                sent = 0U;
-
-                if (WIFI_SendData(
-                        GAME_WIFI_SOCKET,
-                        (uint8_t *)message,
-                        (uint16_t)length,
-                        &sent,
-                        500U) != WIFI_STATUS_OK ||
-                    sent != (uint16_t)length)
-                {
-                    game_wifi_stage =
-                        GAME_WIFI_SEND_ERROR;
-                    break;
+            /* 3. Poll for 1-byte haptic command from game.py (short timeout) */
+            uint8_t rx_buf[8];
+            uint16_t recvd = 0U;
+            if (WIFI_ReceiveData(GAME_WIFI_SOCKET, rx_buf, sizeof(rx_buf),
+                                 &recvd, 5U) == WIFI_STATUS_OK && recvd > 0U) {
+                for (uint16_t i = 0; i < recvd; ++i) {
+                    HandleHapticCommand(rx_buf[i]);
                 }
             }
+
+            if (!did_work) {
+                osDelay(2U);
+            }
         }
-    }
 
 
     WIFI_CloseClientConnection(GAME_WIFI_SOCKET);

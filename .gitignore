@@ -6,3 +6,4 @@
 *.map
 *.bin
 *.hex
+*.DS_Store
