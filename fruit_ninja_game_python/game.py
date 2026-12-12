@@ -33,6 +33,10 @@ SWEEP_RANGE_Y = 0.35
 INVERT_X = False  # Set True if swinging right moves cursor left
 INVERT_Y = False  # Set True if tilting up moves cursor down
 
+# Combo setting
+COMBO_WINDOW = 0.5
+
+
 # Haptic IDs sent as single ASCII bytes ('1', '2', '3')
 HAPTIC_FRUIT = 1
 HAPTIC_COMBO = 2
@@ -199,7 +203,7 @@ class WiFiTCPInputProvider:
 
 
 class Target:
-    def __init__(self, is_bomb: bool = False):
+    def __init__(self, is_bomb: bool = False, gravity: float = 900.0):
         self.is_bomb = is_bomb
         self.radius = 32 if is_bomb else random.randint(28, 38)
         self.color = (40, 40, 45) if is_bomb else random.choice([
@@ -208,13 +212,17 @@ class Target:
         self.x = random.uniform(120, WIDTH - 120)
         self.y = HEIGHT + self.radius
         self.vx = random.uniform(-180, 180)
-        self.vy = random.uniform(-980, -760)
+
+        # speed up mechanics
+        self.gravity = gravity
+        speed_scale = math.sqrt(gravity / 900.0)
+        self.vy = random.uniform(-980, -760) * speed_scale
         self.sliced = False
 
     def update(self, dt: float):
         self.x += self.vx * dt
         self.y += self.vy * dt
-        self.vy += GRAVITY * dt
+        self.vy += self.gravity * dt
 
     def draw(self, surf: pygame.Surface):
         pygame.draw.circle(surf, self.color, (int(self.x), int(self.y)), self.radius)
@@ -233,6 +241,13 @@ def segment_hits_circle(p1, p2, cx, cy, r) -> bool:
     return (cx - closest_x) ** 2 + (cy - closest_y) ** 2 <= r * r
 
 
+def lerp(start, end, ratio):
+    return start + (end - start) * ratio
+
+def calculate_difficulty(score: float) -> float:
+    return 50.0 * score / (score + 50.0)
+
+
 def main():
     parser = argparse.ArgumentParser(description="STM32 Fruit Ninja Game Engine")
     parser.add_argument("--wifi", action="store_true", help="Receive STM32 TCP stream")
@@ -245,19 +260,50 @@ def main():
     clock = pygame.time.Clock()
     font = pygame.font.SysFont("Helvetica", 28, bold=True)
     small_font = pygame.font.SysFont("Menlo", 18)
+    combo_font = pygame.font.SysFont("Helvetica", 52, bold=True)
+
+    # background setting
+    background_paths = ["resource/background/woodboard.jpg",
+    "resource/background/stoneboard.jpg",
+    "resource/background/space.jpg",
+    "resource/background/panda.jpg"]
+    background = pygame.image.load(random.choice(background_paths)).convert()
+    background = pygame.transform.smoothscale(background, (WIDTH, HEIGHT))
+
+
+    # sound setting
+    pygame.mixer.init()
+    slice_sound = pygame.mixer.Sound("resource/sounds/slice1.mp3")
+    #combo_sound = pygame.mixer.Sound("resource/sounds/combo.wav")
+    bomb_sound = pygame.mixer.Sound("resource/sounds/bomb1.mp3")
+    bomb_sound.set_volume(0.7)
 
     controller = WiFiTCPInputProvider(args.port) if args.wifi else MouseInputProvider()
     targets: list[Target] = []
     trail = deque(maxlen=12)
 
     score = 0
-    lives = 300
+    lives = 50
     spawn_timer = 0.0
     running = True
+    combo_count = 0
+    combo_timer = 0.0
 
     try:
         while running:
             dt = clock.tick(FPS) / 1000.0
+
+            combo_timer = max(0.0, combo_timer - dt)
+            # difficulty setting
+            difficulty = calculate_difficulty(score)
+            bomb_probability = 0.10 + difficulty / 200.0
+            spawn_min = lerp(1.1, 0.45, difficulty//50)
+            spawn_max = lerp(1.8, 0.80, difficulty//50)
+            now_gravity = lerp(900.0, 1400.0, difficulty//50)
+
+
+            if combo_timer == 0:
+                combo_count = 0
 
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
@@ -271,37 +317,68 @@ def main():
             spawn_timer -= dt
             if spawn_timer <= 0:
                 for _ in range(random.randint(1, 3)):
-                    targets.append(Target(is_bomb=random.random() < 0.18))
-                spawn_timer = random.uniform(1.1, 1.8)
+                    targets.append(Target(is_bomb=random.random() < bomb_probability,
+                                            gravity = now_gravity))
+                spawn_timer = random.uniform(spawn_min, spawn_max)
 
             sliced_this_frame = 0
+            bomb_hit_this_frame = False
+
+            # --- Target update & Collision detection ---
             for t in targets[:]:
                 t.update(dt)
-                # if sword.is_slashing and not t.sliced:
                 if not t.sliced:
-                    if segment_hits_circle(prev_pt, (sx, sy), t.x, t.y, t.radius):
+                    if segment_hits_circle(
+                        prev_pt, (sx, sy),
+                        t.x, t.y, t.radius
+                    ):
                         t.sliced = True
+
                         if t.is_bomb:
                             lives -= 1
                             controller.trigger_haptic(HAPTIC_BOMB)
+                            bomb_sound.play()
+
+                            bomb_hit_this_frame = True
+
                         else:
-                            score += 1
                             sliced_this_frame += 1
+                            slice_sound.play()
+
                         targets.remove(t)
                         continue
 
+                # Remove missed targets
                 if t.y > HEIGHT + t.radius + 60 and t.vy > 0:
                     if not t.is_bomb:
                         lives -= 1
+
                     targets.remove(t)
 
-            if sliced_this_frame >= 2:
-                score += sliced_this_frame
-                controller.trigger_haptic(HAPTIC_COMBO)
-            elif sliced_this_frame == 1:
-                controller.trigger_haptic(HAPTIC_FRUIT)
 
-            screen.fill((28, 22, 18))
+            # --- Combo & Score ---
+            if bomb_hit_this_frame:
+                combo_count = 0
+                combo_timer = 0.0
+
+                # Fruits still count, but no combo bonus
+                score += sliced_this_frame
+
+            elif sliced_this_frame > 0:
+                combo_count += sliced_this_frame
+                combo_timer = COMBO_WINDOW
+
+                if combo_count >= 2:
+                    score += int(
+                        sliced_this_frame * min(5, combo_count // 2)
+                    )
+                    controller.trigger_haptic(HAPTIC_COMBO)
+
+                else:
+                    score += sliced_this_frame
+                    controller.trigger_haptic(HAPTIC_FRUIT)
+
+            screen.blit(background, (0, 0))
             for t in targets:
                 t.draw(screen)
 
@@ -318,6 +395,20 @@ def main():
             status = small_font.render(controller.status_text, True, (160, 220, 160))
             screen.blit(hud, (20, 20))
             screen.blit(status, (20, 56))
+
+            # combo text showing
+            if combo_count >= 2:
+                combo_text = combo_font.render(
+                    f"COMBO x{combo_count}",
+                    True,
+                    (255, 215, 0)
+                )
+                alpha = int(255 * combo_timer / COMBO_WINDOW)
+                combo_text.set_alpha(alpha)
+
+                rect = combo_text.get_rect(center=(WIDTH // 2, 100))
+
+                screen.blit(combo_text, rect)
             pygame.display.flip()
 
             if lives <= 0:
