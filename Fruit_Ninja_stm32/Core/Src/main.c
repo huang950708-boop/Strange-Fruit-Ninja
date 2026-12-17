@@ -41,8 +41,8 @@
 #define IMU_STANDALONE 0
 
 /* TCP receiver settings. Use the computer's LAN IPv4 address. */
-#define GAME_WIFI_SSID       "Ryan iPhone"
-#define GAME_WIFI_PASSWORD   "ryan0708"
+#define GAME_WIFI_SSID       "Eason iPhone"
+#define GAME_WIFI_PASSWORD   "0935288227"
 
 #define GAME_TCP_PORT        8002U
 #define GAME_WIFI_SOCKET     0U
@@ -117,7 +117,8 @@ const osThreadAttr_t GestureTask_attributes = {
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
 /* USER CODE BEGIN PV */
-static const uint8_t game_server_ip[4] = {172, 20, 10, 13};
+// use command `ipconfig getifaddr en0` to find your ip
+static const uint8_t game_server_ip[4] = {172, 20, 10, 7};
 
 typedef struct {
     uint32_t time_ms;
