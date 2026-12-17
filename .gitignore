@@ -8,3 +8,4 @@
 *.hex
 *.DS_Store
 __pycache__
+Fruit_Ninja_stm32/Core/Inc/secrets.h
