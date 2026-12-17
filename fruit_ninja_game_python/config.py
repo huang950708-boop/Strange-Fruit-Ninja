@@ -1,6 +1,6 @@
 # --- Display ---
 WIDTH, HEIGHT = 1000, 700
-FPS = 60
+FPS = 120
 
 # --- Physics ---
 GRAVITY = 900.0
@@ -23,7 +23,7 @@ MAX_COMBO_MULTIPLIER = 5
 # Main.c projects the blade (+X) onto unit sphere: left/up are in [-1.0, 1.0].
 # SWEEP_RANGE = 0.65 means roughly +/-40 degrees covers the full screen.
 SWEEP_RANGE_X = 0.30
-SWEEP_RANGE_Y = 0.35
+SWEEP_RANGE_Y = 0.25
 INVERT_X = False  # Set True if swinging right moves cursor left
 INVERT_Y = False  # Set True if tilting up moves cursor down
 

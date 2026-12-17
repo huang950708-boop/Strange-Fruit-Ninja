@@ -41,8 +41,8 @@
 #define IMU_STANDALONE 0
 
 /* TCP receiver settings. Use the computer's LAN IPv4 address. */
-#define GAME_WIFI_SSID       "Ryan iPhone"
-#define GAME_WIFI_PASSWORD   "ryan0708"
+#define GAME_WIFI_SSID       "Huang iPhone"
+#define GAME_WIFI_PASSWORD   "123456787654321"
 
 #define GAME_TCP_PORT        8002U
 #define GAME_WIFI_SOCKET     0U
@@ -54,8 +54,8 @@
 #define SWING_GYRO_STOP_DPS         60.0f
 #define SWING_LINEAR_START_G         0.85f
 #define SWING_LINEAR_STOP_G          0.25f
-#define SWING_START_SAMPLES          4U
-#define SWING_STOP_SAMPLES           5U
+#define SWING_START_SAMPLES          7U
+#define SWING_STOP_SAMPLES           10U
 #define SWING_MIN_ACTIVE_MS         100U
 #define SWING_TIMEOUT_MS           700U
 #define SWING_COOLDOWN_MS          300U
@@ -117,7 +117,7 @@ const osThreadAttr_t GestureTask_attributes = {
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
 /* USER CODE BEGIN PV */
-static const uint8_t game_server_ip[4] = {172, 20, 10, 13};
+static const uint8_t game_server_ip[4] = {172, 20, 10, 4};
 
 typedef struct {
     uint32_t time_ms;
@@ -877,8 +877,8 @@ static unsigned int RawSensors_Init(void)
 {
     uint8_t id = 0;
     uint8_t ctrl3 = 0x44;  /* BDU + register address auto-increment */
-    uint8_t accel_config = 0x4C;  /* 104 Hz, +/-8 g */
-    uint8_t gyro_config = 0x4C;   /* 104 Hz, +/-2000 dps */
+    uint8_t accel_config = 0x5C;  /* 208 Hz, +/-8 g */
+    uint8_t gyro_config  = 0x5C;  /* 208 Hz, +/-2000 dps */
 
     if (HAL_I2C_Mem_Read(&hi2c2, LSM6DSL_ADDR, 0x0F,
                          I2C_MEMADD_SIZE_8BIT, &id, 1,
@@ -1133,7 +1133,7 @@ void StartTaskIMU(void *argument)
       const uint32_t tick_hz =
           IMU_STANDALONE ? 1000U : osKernelGetTickFreq();
 
-      const uint32_t period_ticks = tick_hz / 100U;
+      const uint32_t period_ticks = tick_hz / 200U;
 
       uint8_t imu[12];
 
