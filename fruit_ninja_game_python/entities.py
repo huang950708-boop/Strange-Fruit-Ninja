@@ -37,7 +37,7 @@ class Target(PhysicsObject):
     def __init__(self, is_bomb=False, gravity=GRAVITY):
 
         self.is_bomb = is_bomb
-        self.radius = 50 if is_bomb else random.randint(30, 80)
+        self.radius = 55 if is_bomb else random.randint(40, 60)
 
         self.color = (40, 40, 45) if is_bomb else random.choice([
             (235, 64, 52),
