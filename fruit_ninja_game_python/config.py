@@ -9,7 +9,7 @@ MAX_GRAVITY = 1400.0
 # --- Difficulty ---
 MAX_DIFFICULTY = 50.0
 HALF_DIFFICULTY_SCORE = 50.0
-LIVES = 10
+LIVES = 100
 
 # --- Spawning ---
 SPAWN_MIN = 1.1
