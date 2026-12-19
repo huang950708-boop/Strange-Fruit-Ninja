@@ -100,8 +100,8 @@ void Error_Handler(void);
 #define ARD_A1_GPIO_Port GPIOC
 #define ARD_A0_Pin GPIO_PIN_5
 #define ARD_A0_GPIO_Port GPIOC
-#define ARD_D3_Pin GPIO_PIN_0
-#define ARD_D3_GPIO_Port GPIOB
+#define BTN_ESC_Pin GPIO_PIN_0
+#define BTN_ESC_GPIO_Port GPIOB
 #define ARD_D6_Pin GPIO_PIN_1
 #define ARD_D6_GPIO_Port GPIOB
 #define ARD_D8_Pin GPIO_PIN_2
@@ -150,9 +150,8 @@ void Error_Handler(void);
 #define USB_OTG_FS_PWR_EN_GPIO_Port GPIOD
 #define SPBTLE_RF_SPI3_CSN_Pin GPIO_PIN_13
 #define SPBTLE_RF_SPI3_CSN_GPIO_Port GPIOD
-#define ARD_D2_Pin GPIO_PIN_14
-#define ARD_D2_GPIO_Port GPIOD
-#define ARD_D2_EXTI_IRQn EXTI15_10_IRQn
+#define BTN_SPACE_Pin GPIO_PIN_14
+#define BTN_SPACE_GPIO_Port GPIOD
 #define HTS221_DRDY_EXTI15_Pin GPIO_PIN_15
 #define HTS221_DRDY_EXTI15_GPIO_Port GPIOD
 #define HTS221_DRDY_EXTI15_EXTI_IRQn EXTI15_10_IRQn

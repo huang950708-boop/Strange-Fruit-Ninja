@@ -8,7 +8,7 @@ import utils
 from config import (
     WIDTH, HEIGHT, FPS,
     GRAVITY, MAX_GRAVITY, COMBO_WINDOW,
-    HAPTIC_FRUIT, HAPTIC_COMBO, HAPTIC_BOMB, LIVES
+    HAPTIC_FRUIT, HAPTIC_COMBO, HAPTIC_BOMB,
 )
 from controller import MouseInputProvider, WiFiTCPInputProvider
 from entities import Target, EffectManager
@@ -44,15 +44,13 @@ def load_sounds():
 
     slice_sound = pygame.mixer.Sound("resource/sounds/slice1.mp3")
     bomb_sound = pygame.mixer.Sound("resource/sounds/bomb1.mp3")
-    bomb_sound.set_volume(0.6)
-    end_sound = pygame.mixer.Sound("resource/sounds/falling pipe.mp3")
-
+    bomb_sound.set_volume(0.7)
 
     pygame.mixer.music.load("resource/music/funk.mp3")
     pygame.mixer.music.set_volume(0.25)
     pygame.mixer.music.play(-1)
 
-    return slice_sound, bomb_sound, end_sound
+    return slice_sound, bomb_sound
 
 
 def get_remote_buttons(controller):
@@ -230,15 +228,13 @@ def show_pause_screen(screen, clock, background, fonts, controller):
 
 
 def show_game_over_screen(screen, clock, background, fonts,
-                          controller, final_score, sounds):
+                          controller, final_score):
     """SPACE returns to the title screen; ESC quits the application."""
     score_font, small_font, _, title_font, menu_font = fonts
-    _, _, end_sound = sounds
 
     overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
     overlay.fill((0, 0, 0, 175))
 
-    end_sound.play()
     while True:
         clock.tick(FPS)
         controller.poll()
@@ -287,6 +283,8 @@ def show_game_over_screen(screen, clock, background, fonts,
 
         pygame.display.flip()
 
+
+# ==================== Floating score ====================
 
 class FloatingScore:
     """A small score label that rises and fades after a fruit is sliced."""
@@ -357,7 +355,7 @@ def spawn_targets(targets, spawn_timer, dt, score):
 
 def update_targets(targets, dt, prev_pt, curr_pt,
                    controller, effects, sounds):
-    slice_sound, bomb_sound, _ = sounds
+    slice_sound, bomb_sound = sounds
 
     sliced = 0
     bomb_hit = False
@@ -482,7 +480,7 @@ def run_game(screen, clock, background, fonts, controller, sounds):
     floating_scores = []
 
     score = 0
-    lives = LIVES
+    lives = 50
     spawn_timer = 0.0
     combo_count = 0
     combo_timer = 0.0
@@ -490,6 +488,7 @@ def run_game(screen, clock, background, fonts, controller, sounds):
     while lives > 0:
         dt = clock.tick(FPS) / 1000.0
         pause_requested = False
+        reset_requested = False
 
         # Keyboard controls remain available in both input modes.
         for event in pygame.event.get():
@@ -497,16 +496,21 @@ def run_game(screen, clock, background, fonts, controller, sounds):
                 return "quit", score
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
-                    return "menu", score
+                    reset_requested = True
                 if event.key in (pygame.K_SPACE, pygame.K_p):
                     pause_requested = True
 
         # STM32 button events use the same state-dependent controls.
         remote_buttons = get_remote_buttons(controller)
         if "ESC" in remote_buttons:
-            return "menu", score
+            reset_requested = True
         if any(button in ("SPACE", "ENTER") for button in remote_buttons):
             pause_requested = True
+
+        if reset_requested:
+            controller.reset_reference()
+            trail.clear()  # Do not treat the cursor's recenter jump as a slash.
+            continue       # Skip collision detection during this reset frame.
 
         if pause_requested:
             pygame.mixer.music.pause()
@@ -623,7 +627,7 @@ def main():
             if result == "game_over":
                 return_to_menu = show_game_over_screen(
                     screen, clock, background, fonts,
-                    controller, final_score, sounds
+                    controller, final_score,
                 )
                 if not return_to_menu:
                     break

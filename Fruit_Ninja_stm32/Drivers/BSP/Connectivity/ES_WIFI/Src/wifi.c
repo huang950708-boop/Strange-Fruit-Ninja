@@ -22,6 +22,9 @@
 
 /* Private define ------------------------------------------------------------*/
 #define MIN(a,b) ((a)<(b)?(a):(b))
+
+#include <stdio.h>
+extern UART_HandleTypeDef huart1;
 /* Private variables ---------------------------------------------------------*/
 static ES_WIFIObject_t EsWifiObj;
 
@@ -444,17 +447,41 @@ WIFI_Status_t WIFI_StopServer(uint32_t socket)
   * @param  Timeout : Socket write timeout (ms)
   * @retval Operation status
   */
-WIFI_Status_t WIFI_SendData(uint32_t socket, const uint8_t *pdata, uint16_t Reqlen, uint16_t *SentDatalen,
-                            uint32_t Timeout)
+WIFI_Status_t WIFI_SendData(
+    uint32_t socket,
+    const uint8_t *pdata,
+    uint16_t Reqlen,
+    uint16_t *SentDatalen,
+    uint32_t Timeout)
 {
-  WIFI_Status_t ret = WIFI_STATUS_ERROR;
+    ES_WIFI_Status_t es_status = ES_WIFI_SendData(
+        &EsWifiObj,
+        (uint8_t)socket,
+        pdata,
+        Reqlen,
+        SentDatalen,
+        Timeout
+    );
 
-    if (ES_WIFI_SendData(&EsWifiObj, (uint8_t)socket, pdata, Reqlen, SentDatalen, Timeout) == ES_WIFI_STATUS_OK)
-    {
-      ret = WIFI_STATUS_OK;
+    if (es_status == ES_WIFI_STATUS_OK) {
+        return WIFI_STATUS_OK;
     }
 
-  return ret;
+    char msg[64];
+    int len = snprintf(
+        msg, sizeof(msg),
+        "[ES_WIFI] Error status=%d\r\n",
+        (int)es_status
+    );
+
+    if (len > 0 && len < (int)sizeof(msg)) {
+        HAL_UART_Transmit(
+            &huart1, (uint8_t *)msg,
+            (uint16_t)len, 100U
+        );
+    }
+
+    return WIFI_STATUS_ERROR;
 }
 
 /**

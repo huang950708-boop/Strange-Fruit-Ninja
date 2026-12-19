@@ -49,16 +49,10 @@ typedef struct {
 
 } IMUSample;
 
-/* Discrete game events sent through the shared game_events queue. */
-typedef enum {
-    GAME_EVENT_SWING,
-    GAME_EVENT_BUTTON
-} GameEventType;
-
+/* Button press events sent through the shared game_events queue. */
 typedef struct {
     uint32_t time_ms;
-    GameEventType type;
-    const char *value;  /* String literal: direction or button name. */
+    const char *value;  /* String literal: SPACE or ESC. */
 } GameEvent;
 
 typedef struct {
@@ -67,7 +61,6 @@ typedef struct {
     float y;
     float z;
     float w;
-    uint8_t is_slashing;
     /* MotionFX linear acceleration, in its native output frame/units. */
     float ax;
     float ay;
