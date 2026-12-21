@@ -494,6 +494,7 @@ def run_game(screen, clock, background, fonts, controller, sounds, high_score):
     effects = EffectManager()
     floating_scores = []
 
+    lives = LIVES
     score = 0
     spawn_timer = 0.0
     combo_count = 0
