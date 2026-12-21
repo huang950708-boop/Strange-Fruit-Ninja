@@ -5,7 +5,8 @@ TCP input protocol (STM32 -> PC):
     # BTN,<SPACE|ESC>\n
 An optional timestamp is also accepted for button events:
     # BTN,<time_ms>,<SPACE|ESC>\n
-This branch uses orientation projection only; acceleration is received for telemetry.
+ATT carries normalized MotionFX ENU orientation, without startup pose removal.
+Position is projected from orientation only. Acceleration is telemetry.
 Haptic feedback is disabled (no application data is sent back to STM32).
 """
 
@@ -27,31 +28,16 @@ from config import (
     INVERT_Y,
 )
 
-# Axis along the physical blade, in MotionFX's quaternion/reference convention.
-# Barrel-roll testing indicates Y, not the previously assumed X.
-# X restores the old axis assumption; Z is available for alternate mountings.
+# Physical blade axis in the MotionFX body frame, verified by a barrel-roll test.
 BLADE_AXIS = "Y"
 
-# Fixed reference-to-screen rotation around the chosen blade axis.
-# Keep -90 degrees for the upright PCB. With BLADE_AXIS="Y":
-#   forward = +Y, screen-left = +Z, screen-up = +X.
-REFERENCE_ROLL_DEG = -90.0
-
-
-def relative_quaternion(reference, current):
-    """Return conjugate(reference) * current (unit quaternions, x/y/z/w)."""
-    rx, ry, rz, rw = reference
-    x, y, z, w = current
-    return (
-        rw*x - rx*w - ry*z + rz*y,
-        rw*y + rx*z - ry*w - rz*x,
-        rw*z - rx*y + ry*x - rz*w,
-        rw*w + rx*x + ry*y + rz*z,
-    )
+# Looking almost straight up/down gives an unreliable horizontal heading.
+# Defer calibration only, never interrupt a swing after calibration.
+MIN_HORIZONTAL = math.sin(math.radians(10.0))
 
 
 def blade_direction(q):
-    """Rotate the physical blade's longitudinal axis into the reference frame.
+    """Rotate the physical blade's longitudinal axis into the MotionFX ENU world frame.
 
     The appropriate column of the quaternion rotation matrix is selected.
     A local rotation around that SAME axis leaves the blade direction unchanged.
@@ -79,31 +65,34 @@ def blade_direction(q):
     raise ValueError("BLADE_AXIS must be X, Y, or Z")
 
 
-def screen_position(q):
-    """Project the blade direction onto a plane normal to its reference axis."""
-    x, y, z = blade_direction(q)
+def screen_basis(forward):
+    """Build fixed screen-right and screen-up axes from a unit aim vector.
 
-    # Choose the matching perpendicular basis BEFORE applying mounting roll.
-    # Each basis satisfies forward x left = up.
-    if BLADE_AXIS == "X":
-        ref_left, ref_up = y, z
-    elif BLADE_AXIS == "Y":
-        ref_left, ref_up = -x, z
-    else:  # Z
-        ref_left, ref_up = x, y
+    ENU world up is +Z. Using only the blade direction discards grip roll.
+    Return None when the horizontal heading is too small to calibrate.
+    """
+    fx, fy, fz = forward
+    horizontal = math.hypot(fx, fy)
+    if horizontal < MIN_HORIZONTAL:
+        return None
 
-    roll = math.radians(REFERENCE_ROLL_DEG)
-    c, s = math.cos(roll), math.sin(roll)
-    aim_left = c*ref_left - s*ref_up
-    aim_up = s*ref_left + c*ref_up
+    # right = normalize(forward x world_up), up = right x forward.
+    right = (fy / horizontal, -fx / horizontal, 0.0)
+    up = (right[1] * fz, -right[0] * fz, horizontal)
+    return right, up
 
-    # For Y with -90 degrees: aim_left = z, aim_up = x.
-    # This swaps the ignored rotation from X to Y, while preserving the
-    # old vertical response to rotation around Z near the centered pose.
-    left = 0.5 * aim_left / SWEEP_RANGE_X
-    up = 0.5 * aim_up / SWEEP_RANGE_Y
-    sx = 0.5 + (left if INVERT_X else -left)
-    sy = 0.5 + (up if INVERT_Y else -up)
+
+def screen_position(direction, basis):
+    """Project the current unit blade direction onto the fixed screen axes."""
+    x, y, z = direction
+    right, up = basis
+    aim_right = x * right[0] + y * right[1]
+    aim_up = x * up[0] + y * up[1] + z * up[2]
+
+    dx = 0.5 * aim_right / SWEEP_RANGE_X
+    dy = 0.5 * aim_up / SWEEP_RANGE_Y
+    sx = 0.5 + (-dx if INVERT_X else dx)
+    sy = 0.5 + (dy if INVERT_Y else -dy)
     return max(0.0, min(1.0, sx)), max(0.0, min(1.0, sy))
 
 
@@ -156,8 +145,8 @@ class WiFiTCPInputProvider:
         self.lock = threading.Lock()
 
         self.state = SwordState()
-        # The STM32 already sends a quaternion relative to its startup pose.
-        self.q_reference = (0.0, 0.0, 0.0, 1.0)
+        # Calibrate on the first usable ATT after connect or reset.
+        self.screen_basis = None
         # Raw MotionFX linear acceleration in g, in the sensor/body frame.
         # Kept for telemetry only; never used to calculate cursor position.
         self.latest_accel_g = None
@@ -199,7 +188,7 @@ class WiFiTCPInputProvider:
                 self.client_addr = addr[0]
                 self.latest_accel_g = None
                 self.latest_sample_time_ms = None
-                self.q_reference = (0.0, 0.0, 0.0, 1.0)
+                self.screen_basis = None
                 self.state = SwordState()
                 self.rx_timestamps.clear()
                 self.button_events.clear()
@@ -274,18 +263,16 @@ class WiFiTCPInputProvider:
             if not all(math.isfinite(a) for a in accel_g):
                 accel_g = None
 
+            direction = blade_direction(q)
             with self.lock:
                 self.latest_accel_g = accel_g
                 self.latest_sample_time_ms = time_ms
-                # An explicit recenter request captures the next valid pose.
-                # Only the pointing reference changes; raw telemetry does not.
-                if self.q_reference is None:
-                    self.q_reference = q
-                q = relative_quaternion(self.q_reference, q)
-                sx, sy = screen_position(q)
-                self.state.x = sx
-                self.state.y = sy
                 self.rx_timestamps.append(now)
+                if self.screen_basis is None:
+                    self.screen_basis = screen_basis(direction)
+                    # Stay centered while vertical and on the calibration frame.
+                    return
+                self.state.x, self.state.y = screen_position(direction, self.screen_basis)
             return
 
         # Button event:
@@ -312,6 +299,8 @@ class WiFiTCPInputProvider:
             if self.client_addr:
                 hz = sum(1 for t in self.rx_timestamps if now - t <= 1.0)
                 self.status_text = f"STM32: {self.client_addr} ({hz} Hz)"
+                if self.screen_basis is None and self.latest_sample_time_ms is not None:
+                    self.status_text += " | Aim toward screen to recenter"
             else:
                 self.status_text = f"TCP :{self.port} (Waiting for STM32...)"
 
@@ -329,13 +318,9 @@ class WiFiTCPInputProvider:
         self.reset_reference()
 
     def reset_reference(self):
-        """Use the next valid ATT quaternion as the pointing reference.
-
-        Hold the controller upright and point it at screen center before
-        calling. This is a PC-side reset only; STM32 fusion is unchanged.
-        """
+        """Aim at screen center with any grip. Capture the next usable direction."""
         with self.lock:
-            self.q_reference = None
+            self.screen_basis = None
             self.state = SwordState()
 
     def trigger_haptic(self, event_id: int):

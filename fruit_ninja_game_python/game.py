@@ -8,7 +8,7 @@ import utils
 from config import (
     WIDTH, HEIGHT, FPS,
     GRAVITY, MAX_GRAVITY, COMBO_WINDOW,
-    HAPTIC_FRUIT, HAPTIC_COMBO, HAPTIC_BOMB,
+    HAPTIC_FRUIT, HAPTIC_COMBO, HAPTIC_BOMB, LIVES
 )
 from controller import MouseInputProvider, WiFiTCPInputProvider
 from entities import Target, EffectManager
@@ -62,7 +62,7 @@ def get_remote_buttons(controller):
 # ==================== Menu screens ====================
 
 def draw_start_screen(screen, background, fonts, overlay,
-                      status_text, wifi_mode, connected):
+                      status_text, wifi_mode, connected, high_score):
     _, small_font, _, title_font, menu_font = fonts
 
     screen.blit(background, (0, 0))
@@ -78,11 +78,14 @@ def draw_start_screen(screen, background, fonts, overlay,
     subtitle_rect = subtitle.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 35))
     screen.blit(subtitle, subtitle_rect)
 
+    best = menu_font.render(f"HIGH SCORE: {high_score}", True, (255, 215, 60))
+    screen.blit(best, best.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 14)))
+
     if wifi_mode:
         if connected:
             message = "STM32 CONNECTED!"
             message_color = (130, 245, 160)
-            hint = "PRESS SPACE ON STM32 TO START"
+            hint = "AIM AT SCREEN CENTER AND PRESS SPACE TO START"
         else:
             message = "WAITING FOR STM32..."
             message_color = (255, 210, 90)
@@ -116,7 +119,7 @@ def draw_start_screen(screen, background, fonts, overlay,
 
 
 def show_start_screen(screen, clock, background, fonts,
-                      controller, wifi_mode):
+                      controller, wifi_mode, high_score):
     """SPACE starts; ESC quits. In Wi-Fi mode STM32 must be connected first."""
     overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
     overlay.fill((0, 0, 0, 145))
@@ -163,7 +166,7 @@ def show_start_screen(screen, clock, background, fonts,
 
         draw_start_screen(
             screen, background, fonts, overlay,
-            controller.status_text, wifi_mode, connected
+            controller.status_text, wifi_mode, connected, high_score
         )
 
 
@@ -230,7 +233,7 @@ def show_pause_screen(screen, clock, background, fonts, controller):
 
 
 def show_game_over_screen(screen, clock, background, fonts,
-                          controller, final_score, sounds):
+                          controller, final_score, sounds, high_score):
     """SPACE returns to the title screen; ESC quits the application."""
     score_font, small_font, _, title_font, menu_font = fonts
 
@@ -275,15 +278,18 @@ def show_game_over_screen(screen, clock, background, fonts,
             score_text.get_rect(center=(WIDTH // 2, HEIGHT // 2 - 10)),
         )
 
+        best = menu_font.render(f"HIGH SCORE: {high_score}", True, (255, 215, 60))
+        screen.blit(best, best.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 34)))
+
         hint = menu_font.render(
             "PRESS SPACE TO RETURN TO MENU", True, (255, 215, 60)
         )
-        screen.blit(hint, hint.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 75)))
+        screen.blit(hint, hint.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 96)))
 
         quit_hint = small_font.render("ESC TO QUIT", True, (220, 220, 220))
         screen.blit(
             quit_hint,
-            quit_hint.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 120)),
+            quit_hint.get_rect(center=(WIDTH // 2, HEIGHT // 2 + 138)),
         )
 
         pygame.display.flip()
@@ -439,7 +445,7 @@ def draw_sword(screen, trail, curr_pt):
 
 def render_game(screen, background, targets, effects,
                 floating_scores, trail, curr_pt, fonts,
-                score, lives, combo_count, combo_timer, status_text):
+                score, lives, combo_count, combo_timer, status_text, high_score):
     score_font, small_font, combo_font, _, _ = fonts
 
     screen.blit(background, (0, 0))
@@ -457,12 +463,14 @@ def render_game(screen, background, targets, effects,
     draw_sword(screen, trail, curr_pt)
 
     hud = score_font.render(
-        f"Score: {score}   Lives: {max(0, lives)}",
+        f"Score: {score}   Lives: {max(0, LIVES)}",
         True, (240, 240, 240),
     )
     status = small_font.render(status_text, True, (160, 220, 160))
     screen.blit(hud, (20, 20))
     screen.blit(status, (20, 56))
+    best = score_font.render(f"High Score: {high_score}", True, (255, 215, 60))
+    screen.blit(best, best.get_rect(topright=(WIDTH - 20, 20)))
 
     if combo_count >= 2:
         combo_text = combo_font.render(
@@ -478,14 +486,15 @@ def render_game(screen, background, targets, effects,
 
 # ==================== One round of gameplay ====================
 
-def run_game(screen, clock, background, fonts, controller, sounds):
+def run_game(screen, clock, background, fonts, controller, sounds, high_score):
+    # One recenter per new round. Resuming a paused round keeps its reference.
+    controller.reset_reference()
     targets: list[Target] = []
     trail = deque(maxlen=12)
     effects = EffectManager()
     floating_scores = []
 
     score = 0
-    lives = 50
     spawn_timer = 0.0
     combo_count = 0
     combo_timer = 0.0
@@ -576,7 +585,7 @@ def run_game(screen, clock, background, fonts, controller, sounds):
             screen, background, targets, effects,
             floating_scores, trail, curr_pt, fonts,
             score, lives, combo_count, combo_timer,
-            controller.status_text,
+            controller.status_text, max(high_score, score),
         )
 
     print(f"Game Over! Final Score: {score}")
@@ -612,19 +621,22 @@ def main():
         if args.wifi else MouseInputProvider()
     )
 
+    # Session only. Scores never decrease within a round, even on a bomb hit.
+    high_score = 0
     try:
         while True:
             # Main menu: Wi-Fi mode waits for STM32 connection and SPACE event.
             if not show_start_screen(
                 screen, clock, background, fonts,
-                controller, args.wifi,
+                controller, args.wifi, high_score,
             ):
                 break
 
             result, final_score = run_game(
                 screen, clock, background, fonts,
-                controller, sounds,
+                controller, sounds, high_score,
             )
+            high_score = max(high_score, final_score)
 
             if result == "quit":
                 break
@@ -632,7 +644,7 @@ def main():
             if result == "game_over":
                 return_to_menu = show_game_over_screen(
                     screen, clock, background, fonts,
-                    controller, final_score, sounds
+                    controller, final_score, sounds, high_score
                 )
                 if not return_to_menu:
                     break

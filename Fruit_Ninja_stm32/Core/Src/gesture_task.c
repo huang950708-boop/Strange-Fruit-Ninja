@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file           : gesture_task.c
-  * @brief          : Reference calibration, button input and attitude publication
+  * @brief          : Button input and MotionFX ENU attitude publication
   ******************************************************************************
   * @attention
   *
@@ -32,22 +32,6 @@ typedef struct {
     bool stable_pressed;
     uint32_t candidate_since_ms;
 } ButtonDebouncer;
-
-static OrientationQuaternion RelativeOrientation(OrientationQuaternion reference,
-                                                 OrientationQuaternion current)
-{
-    /* Conjugate(reference) * current, for unit quaternions. */
-    return (OrientationQuaternion){
-        .x = reference.w * current.x - reference.x * current.w
-             - reference.y * current.z + reference.z * current.y,
-        .y = reference.w * current.y + reference.x * current.z
-             - reference.y * current.w - reference.z * current.x,
-        .z = reference.w * current.z - reference.x * current.y
-             + reference.y * current.x - reference.z * current.w,
-        .w = reference.w * current.w + reference.x * current.x
-             + reference.y * current.y + reference.z * current.z
-    };
-}
 
 /* Non-blocking publication; WiFiTask is the only task that sends TCP data. */
 static void QueueButtonEvent(uint32_t time_ms, const char *value)
@@ -117,9 +101,6 @@ void Gesture_TaskRun(void *argument)
         return;
     }
 
-    OrientationQuaternion reference = {0};
-    bool reference_valid = false;
-
     /* D2=SPACE, D3=ESC. The on-board USER button remains unused. */
     const uint32_t button_init_ms = HAL_GetTick();
     ButtonDebouncer space_button = InitButtonDebouncer(
@@ -145,34 +126,21 @@ void Gesture_TaskRun(void *argument)
         UpdateButton(&esc_button, BTN_ESC_GPIO_Port, BTN_ESC_Pin,
                      BUTTON_ESC_ACTIVE_LEVEL, now_ms, "ESC");
 
-        /* Capture the startup reference once; PC-side recentering is separate. */
-        const OrientationQuaternion current = {
-            .x = sample.qx,
-            .y = sample.qy,
-            .z = sample.qz,
-            .w = sample.qw
-        };
-
-        if (!reference_valid) {
-            reference = current;
-            reference_valid = true;
-        }
-
-        /* Preserve the existing one-in-two publication rate.
-           Only the PC decides how the motion affects the game. */
+        /* Publish every other IMU sample. Forward the normalized MotionFX
+           ENU orientation without subtracting a startup pose: the PC needs
+           world up to keep the screen level across different grips. */
         if (++att_divider >= 2U) {
             att_divider = 0U;
             if (game_attitude == NULL || game_wifi_stage != GAME_WIFI_ONLINE) {
                 continue;
             }
 
-            const OrientationQuaternion q = RelativeOrientation(reference, current);
             const GameAttitude attitude = {
                 .time_ms = now_ms,
-                .x = q.x,
-                .y = q.y,
-                .z = q.z,
-                .w = q.w,
+                .x = sample.qx,
+                .y = sample.qy,
+                .z = sample.qz,
+                .w = sample.qw,
                 .ax = sample.linear_acceleration[0],
                 .ay = sample.linear_acceleration[1],
                 .az = sample.linear_acceleration[2]
