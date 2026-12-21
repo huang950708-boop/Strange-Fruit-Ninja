@@ -463,7 +463,7 @@ def render_game(screen, background, targets, effects,
     draw_sword(screen, trail, curr_pt)
 
     hud = score_font.render(
-        f"Score: {score}   Lives: {max(0, LIVES)}",
+        f"Score: {score}   Lives: {max(0, lives)}",
         True, (240, 240, 240),
     )
     status = small_font.render(status_text, True, (160, 220, 160))
